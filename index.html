@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sandstorm Search</title>
+  <style>
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;padding:28px 16px;background:linear-gradient(135deg,#f3ede2,#e7decb);color:#4a3e3d;font-family:system-ui,-apple-system,sans-serif}
+    .container{max-width:760px;margin:40px auto;background:#fffdf9;padding:28px 24px;border-radius:16px;box-shadow:0 12px 40px #87785f26;border:1px solid #e8dec9}
+    h1{font-size:26px;color:#705e49;margin:0 0 16px}
+    .status{color:#8c7b64;margin:0 0 16px;font-size:14px}
+    input{width:100%;padding:14px 16px;margin-bottom:18px;border:1px solid #d9ccb4;border-radius:10px;font-size:16px;background:#faf7f0;color:#4a3e3d}
+    input:focus{outline:2px solid #bfae93;outline-offset:1px}
+    table{width:100%;border-collapse:collapse;margin-top:8px}
+    th,td{border:1px solid #ebdcb9;padding:13px 14px;text-align:left;overflow-wrap:anywhere}
+    th{background:#efe6cf;color:#61503b;font-size:13px;text-transform:uppercase}
+    tbody{display:table-row-group;visibility:visible}
+    tbody tr{display:table-row;cursor:pointer;background:#fffdf9}
+    tbody td{display:table-cell;min-height:48px;height:auto;color:#4a3e3d;background:#fffdf9;line-height:1.5;vertical-align:top}
+    tbody tr:hover td{background:#f3ebda}
+    .empty{color:#8c7b64;text-align:center;cursor:default}
+    #loadMore{display:none;margin:18px auto 0;padding:12px 22px;border:0;border-radius:10px;background:#705e49;color:white;font-size:15px;cursor:pointer}
+    #loadMore:hover{background:#5c4b38}#loadMore:disabled{opacity:.6;cursor:wait}
+    .result-title{display:block;color:#4a3e3d;font-weight:600;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;line-height:1.45;max-height:4.35em}
+    .result-url{display:block;color:#8c7b64;font-size:12px;margin-top:5px;overflow-wrap:anywhere}
+    .result-link{color:inherit;text-decoration:none;display:block}
+    .result-link:hover .result-title{text-decoration:underline}
+    @media(max-width:480px){.container{margin:8px auto;padding:20px 14px}h1{font-size:23px}}
+  </style>
+</head>
+<body>
+  <main class="container">
+    <h1>Sandstorm Search</h1>
+    <p id="status" class="status" role="status">Enter a search term to begin.</p>
+    <form id="searchForm">
+      <input id="searchInput" type="search" placeholder="Type a search and press Enter…" aria-label="Search data" autocomplete="off">
+    </form>
+    <table>
+      <thead><tr><th>Search results</th></tr></thead>
+      <tbody id="tableBody"></tbody>
+    </table>
+    <button id="loadMore" type="button">Load more</button>
+  </main>
+<script>
+  const searchInput = document.getElementById('searchInput');
+  const searchForm = document.getElementById('searchForm');
+  const statusEl = document.getElementById('status');
+  const tableBody = document.getElementById('tableBody');
+  const loadMoreButton = document.getElementById('loadMore');
+
+  let allParsedResults = [];
+  let visibleCount = 0;
+  const PAGE_SIZE = 20;
+  let abortController = null;
+  let debounceTimer = null;
+
+  function getQueryParameter() {
+    const params = new URLSearchParams(window.location.search);
+    for (const [key, value] of params.entries()) {
+      if (key.toLowerCase() === 'q' && value.trim()) return value.trim();
+    }
+    return '';
+  }
+
+  function setStatus(message, isError = false) {
+    statusEl.textContent = message;
+    statusEl.style.color = isError ? '#b33939' : '#8c7b64';
+  }
+
+  function parseCsvResults(csvText) {
+    if (!csvText) return [];
+    const rows = [];
+    let row = [], cell = '', quoted = false, quotePending = false, skipLF = false;
+
+    for (let i = 0; i < csvText.length; i++) {
+      const ch = csvText[i];
+      if (skipLF) {
+        skipLF = false;
+        if (ch === '\n') continue;
+      }
+      if (quotePending) {
+        quotePending = false;
+        if (ch === '"') { cell += '"'; continue; }
+        quoted = false;
+      }
+      if (ch === '"') {
+        if (quoted) quotePending = true;
+        else if (cell.length === 0) quoted = true;
+        else cell += ch;
+      } else if (ch === ',' && !quoted) {
+        row.push(cell); cell = '';
+      } else if (ch === '\r' && !quoted) {
+        row.push(cell); rows.push(row); row = []; cell = ''; skipLF = true;
+      } else if (ch === '\n' && !quoted) {
+        row.push(cell); rows.push(row); row = []; cell = '';
+      } else {
+        cell += ch;
+      }
+    }
+    if (cell || row.length) {
+      row.push(cell);
+      rows.push(row);
+    }
+
+    if (rows.length <= 1) return [];
+    const headers = rows[0].map(h => h.trim().toLowerCase());
+    const idxName = headers.indexOf('site_name');
+    const idxUrl = headers.indexOf('site_url');
+    const idxTitle = headers.indexOf('title');
+    const idxText = headers.indexOf('text');
+
+    const records = [];
+    for (let i = 1; i < rows.length; i++) {
+      const r = rows[i];
+      const title = (idxTitle >= 0 && r[idxTitle] ? r[idxTitle].trim() : '') ||
+                    (idxName >= 0 && r[idxName] ? r[idxName].trim() : '');
+      const url = idxUrl >= 0 && r[idxUrl] ? r[idxUrl].trim() : '';
+      const text = idxText >= 0 && r[idxText] ? r[idxText].trim() : '';
+      if (title || url || text) {
+        records.push({ title, url, text });
+      }
+    }
+    return records;
+  }
+
+  function updateLoadMoreButton() {
+    loadMoreButton.style.display = visibleCount < allParsedResults.length ? 'block' : 'none';
+  }
+
+  function renderResults(reset = true) {
+    const fragment = document.createDocumentFragment();
+
+    if (reset) {
+      visibleCount = 0;
+      if (!allParsedResults.length) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 1;
+        td.className = 'empty';
+        td.textContent = searchInput.value.trim() ? 'No matching results found.' : 'Enter a search term to begin.';
+        tr.appendChild(td);
+        fragment.appendChild(tr);
+        tableBody.replaceChildren(fragment);
+        updateLoadMoreButton();
+        return;
+      }
+    }
+
+    const nextBatch = allParsedResults.slice(visibleCount, visibleCount + PAGE_SIZE);
+    visibleCount += nextBatch.length;
+
+    for (const result of nextBatch) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      const title = document.createElement('span');
+      title.className = 'result-title';
+      title.textContent = result.title || result.text || result.url || 'Untitled result';
+
+      if (result.url) {
+        const link = document.createElement('a');
+        link.className = 'result-link';
+        link.href = result.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.appendChild(title);
+        td.appendChild(link);
+
+        const address = document.createElement('span');
+        address.className = 'result-url';
+        address.textContent = result.url;
+        td.appendChild(address);
+      } else {
+        td.appendChild(title);
+      }
+
+      tr.appendChild(td);
+      fragment.appendChild(tr);
+    }
+
+    if (reset) {
+      tableBody.replaceChildren(fragment);
+    } else {
+      tableBody.appendChild(fragment);
+    }
+    updateLoadMoreButton();
+  }
+
+  async function executeSearch() {
+    const query = searchInput.value.trim();
+    if (!query) {
+      if (abortController) abortController.abort();
+      allParsedResults = [];
+      renderResults(true);
+      setStatus('Enter a search term to begin.');
+      return;
+    }
+
+    if (abortController) abortController.abort();
+    abortController = new AbortController();
+
+    setStatus('Searching database…');
+    try {
+      const response = await fetch('/api/proxy?q=' + encodeURIComponent(query), {
+        signal: abortController.signal
+      });
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || ('HTTP ' + response.status));
+      }
+
+      allParsedResults = parseCsvResults(data.results);
+      renderResults(true);
+
+      const total = typeof data.nrofre === 'number' ? data.nrofre : allParsedResults.length;
+      setStatus(
+        total === 0
+          ? 'No matching results found.'
+          : 'Found ' + total.toLocaleString() + ' matching result' + (total === 1 ? '' : 's') + '.'
+      );
+    } catch (error) {
+      if (error.name === 'AbortError') return;
+      allParsedResults = [];
+      renderResults(true);
+      setStatus('Search failed: ' + (error.message || String(error)), true);
+    }
+  }
+
+  function saveSearchInUrl() {
+    const url = new URL(window.location.href);
+    const query = searchInput.value.trim();
+    for (const key of Array.from(url.searchParams.keys())) {
+      if (key.toLowerCase() === 'q') url.searchParams.delete(key);
+    }
+    if (query) url.searchParams.set('q', query);
+    window.history.replaceState({}, '', url);
+  }
+
+  searchForm.addEventListener('submit', event => {
+    event.preventDefault();
+    clearTimeout(debounceTimer);
+    saveSearchInUrl();
+    executeSearch();
+  });
+
+  searchInput.addEventListener('input', () => {
+    saveSearchInUrl();
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(executeSearch, 400);
+  });
+
+  loadMoreButton.addEventListener('click', () => renderResults(false));
+
+  const initialQuery = getQueryParameter();
+  searchInput.value = initialQuery;
+  if (initialQuery) {
+    executeSearch();
+  } else {
+    renderResults(true);
+  }
+</script>
+  <a href="https://github.com">github</a>
+  <a href="https://sakana.ai">ai chat</a>
+</body>
+</html>
