@@ -6,7 +6,7 @@ export default async function handler(req, res) {
   }
 
   // השאר כאן את הכתובת המלאה של ה-API שלך (כולל /api/search)
-  const TARGET_API_URL = 'https://sandstorm-search-server-side-search.vercel.app/';
+  const TARGET_API_URL = 'https://sandstorm-search-server-side-search-api.vercel.app/';
   const apiKey = process.env.API_SECRET_KEY;
 
   if (!apiKey) {
