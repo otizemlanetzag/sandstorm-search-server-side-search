@@ -33,7 +33,7 @@
   <main class="container">
     <h1>Sandstorm Search</h1>
     <p id="status" class="status" role="status">Enter a search term to begin.</p>
-    <form id="searchForm">
+    <form id="searchForm" action="javascript:void(0);">
       <input id="searchInput" type="search" placeholder="Type a search and press Enter…" aria-label="Search data" autocomplete="off">
     </form>
     <table>
@@ -246,13 +246,15 @@
   }
 
   function saveSearchInUrl() {
-    const url = new URL(window.location.href);
-    const query = searchInput.value.trim();
-    for (const key of Array.from(url.searchParams.keys())) {
-      if (key.toLowerCase() === 'q') url.searchParams.delete(key);
-    }
-    if (query) url.searchParams.set('q', query);
-    window.history.replaceState({}, '', url);
+    try {
+      const url = new URL(window.location.href);
+      const query = searchInput.value.trim();
+      for (const key of Array.from(url.searchParams.keys())) {
+        if (key.toLowerCase() === 'q') url.searchParams.delete(key);
+      }
+      if (query) url.searchParams.set('q', query);
+      window.history.replaceState({}, '', url.pathname + url.search);
+    } catch (_) {}
   }
 
   searchForm.addEventListener('submit', event => {
@@ -271,8 +273,8 @@
   loadMoreButton.addEventListener('click', () => executeSearch(true));
 
   const initialQuery = getQueryParameter();
-  searchInput.value = initialQuery;
   if (initialQuery) {
+    searchInput.value = initialQuery;
     executeSearch(false);
   } else {
     renderBatch([], false);
